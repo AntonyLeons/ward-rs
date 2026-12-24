@@ -151,7 +151,7 @@ function chartInitialization()
             },
             animation:
             {
-                duration: 150
+                duration: prefersReducedMotion() ? 0 : 150
             }
         }
     };
@@ -172,11 +172,11 @@ function chartInitialization()
 function chartTick(usageData)
 {
     const datasets = chart.data.datasets;
+    const usageDataArray = [usageData.processor, usageData.ram, usageData.storage];
 
     for (let i = 0; i < datasets.length; i++)
     {
         const dataset = datasets[i].data;
-        const usageDataArray = Object.values(usageData);
 
         for (let k = 0; k < dataset.length - 1; k++)
         {

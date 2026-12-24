@@ -1,66 +1,101 @@
 use crate::models::*;
-use std::sync::Mutex;
-use std::time::Instant;
-use sysinfo::{Disks, System};
+use std::time::{Duration, Instant};
+use sysinfo::{Disks, ProcessRefreshKind, ProcessesToUpdate, System};
+use tokio::sync::watch;
 
-/// SystemMonitor wraps sysinfo to provide real-time hardware metrics.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub info: InfoDto,
+    pub usage: UsageDto,
+    pub uptime: UptimeDto,
+    pub sampled: Instant,
+}
+
 pub struct SystemMonitor {
-    sys: Mutex<System>,
-    disks: Mutex<Disks>,
-    last_update: Mutex<Instant>,
+    sys: System,
+    disks: Disks,
+    storage: Vec<(String, u64, u64)>,
     main_storage: String,
     operating_system: String,
 }
 
-impl Default for SystemMonitor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl SystemMonitor {
-    /// Initialize a new SystemMonitor instance
-    pub fn new() -> Self {
-        let mut sys = System::new_all();
-        sys.refresh_all();
-        sys.refresh_cpu_usage();
-        let disks = Disks::new_with_refreshed_list();
+    pub fn start() -> watch::Receiver<Snapshot> {
+        let mut monitor = Self::new();
+        let (tx, rx) = watch::channel(monitor.snapshot());
+        std::thread::spawn(move || {
+            let mut last_inventory = Instant::now();
+            while !tx.is_closed() {
+                std::thread::sleep(Duration::from_secs(1));
+                if last_inventory.elapsed() >= Duration::from_secs(10) {
+                    monitor.sys.refresh_cpu_all();
+                    Self::refresh_processes(&mut monitor.sys);
+                    monitor.disks.refresh(true);
+                    monitor.storage = Self::get_filtered_disks(&monitor.disks);
+                    last_inventory = Instant::now();
+                } else {
+                    monitor.sys.refresh_cpu_usage();
+                }
+                monitor.sys.refresh_memory();
+                if tx.send(monitor.snapshot()).is_err() {
+                    break;
+                }
+            }
+        });
+        rx
+    }
 
+    fn refresh_processes(sys: &mut System) {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().without_tasks(),
+        );
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            info: self.get_info(),
+            usage: self.get_usage(),
+            uptime: self.get_uptime(),
+            sampled: Instant::now(),
+        }
+    }
+
+    fn new() -> Self {
+        let mut sys = System::new();
+        sys.refresh_cpu_all();
+        sys.refresh_memory();
+        Self::refresh_processes(&mut sys);
+        let disks = Disks::new_with_refreshed_list();
+        let storage = Self::get_filtered_disks(&disks);
         let mut main_storage = Self::get_hardware_storage_model();
         if main_storage == "Undefined" {
-            let filtered = Self::get_filtered_disks(&disks);
-            if let Some((name, _, _)) = filtered.first()
-                && !name.is_empty()
-            {
-                main_storage = name.clone();
-            }
-            if main_storage == "Undefined" {
-                main_storage = "Disk".to_string();
-            }
+            main_storage = storage
+                .first()
+                .map(|v| v.0.clone())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "Disk".into());
         }
-
-        let operating_system = Self::get_os_info();
-
         Self {
-            sys: Mutex::new(sys),
-            disks: Mutex::new(disks),
-            last_update: Mutex::new(Instant::now()),
+            sys,
+            disks,
+            storage,
             main_storage,
-            operating_system,
+            operating_system: Self::get_os_info(),
         }
     }
 
-    /// Refresh hardware metrics if they haven't been updated recently.
-    fn refresh_if_needed(&self) {
-        let mut last_update = self.last_update.lock().unwrap();
-        if last_update.elapsed().as_secs() >= 1 {
-            let mut sys = self.sys.lock().unwrap();
-            let mut disks = self.disks.lock().unwrap();
-            sys.refresh_all();
-            sys.refresh_cpu_usage();
-            disks.refresh(true);
-            *last_update = Instant::now();
+    // Count mounted filesystems once, including bind mounts under different paths.
+    fn filesystem_id(disk: &sysinfo::Disk) -> String {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = std::fs::metadata(disk.mount_point()) {
+                return format!("dev:{}", meta.dev());
+            }
         }
+        format!("mount:{}", disk.mount_point().display())
     }
 
     /// Get list of active, unique, non-virtual disks.
@@ -83,7 +118,7 @@ impl SystemMonitor {
             }
 
             let total = disk.total_space();
-            if total > 0 && unique_disks.insert((name.clone(), total)) {
+            if total > 0 && unique_disks.insert(Self::filesystem_id(disk)) {
                 result.push((name, total, disk.available_space()));
             }
         }
@@ -207,9 +242,7 @@ impl SystemMonitor {
 
     /// Get static hardware information.
     pub fn get_info(&self) -> InfoDto {
-        self.refresh_if_needed();
-        let sys = self.sys.lock().unwrap();
-        let disks = self.disks.lock().unwrap();
+        let sys = &self.sys;
 
         let (cpu_name, cpu_freq) = if let Some(cpu) = sys.cpus().first() {
             let cpu_brand = cpu
@@ -267,8 +300,10 @@ impl SystemMonitor {
             proc_count: proc_count_str,
         };
 
-        let filtered = Self::get_filtered_disks(&disks);
-        let total_storage_bytes: u64 = filtered.iter().map(|(_, total, _)| total).sum();
+        let filtered = &self.storage;
+        let total_storage_bytes = filtered
+            .iter()
+            .fold(0u64, |sum, (_, total, _)| sum.saturating_add(*total));
         let disk_count = filtered.len();
 
         let storage_total_formatted = format!(
@@ -303,9 +338,7 @@ impl SystemMonitor {
 
     /// Get current dynamic hardware usage (CPU, RAM, Storage).
     pub fn get_usage(&self) -> UsageDto {
-        self.refresh_if_needed();
-        let sys = self.sys.lock().unwrap();
-        let disks = self.disks.lock().unwrap();
+        let sys = &self.sys;
 
         let cpu_usage: f32 = sys.global_cpu_usage();
 
@@ -317,24 +350,25 @@ impl SystemMonitor {
             0
         };
 
-        let filtered = Self::get_filtered_disks(&disks);
-        let mut total_storage = 0;
-        let mut used_storage = 0;
-        for (_, total, available) in filtered {
-            total_storage += total;
-            used_storage += total - available;
-        }
-
-        let storage_usage = if total_storage > 0 {
-            ((used_storage as f64 / total_storage as f64) * 100.0).round() as i32
-        } else {
-            0
-        };
+        let storage_usage = Self::storage_usage(&self.storage);
 
         UsageDto {
             processor: cpu_usage.round() as i32,
             ram: ram_usage,
             storage: storage_usage,
+        }
+    }
+
+    fn storage_usage(storage: &[(String, u64, u64)]) -> i32 {
+        let total: u128 = storage.iter().map(|(_, t, _)| u128::from(*t)).sum();
+        let used: u128 = storage
+            .iter()
+            .map(|(_, t, a)| u128::from(t.saturating_sub(*a)))
+            .sum();
+        if total == 0 {
+            0
+        } else {
+            ((used * 100 + total / 2) / total) as i32
         }
     }
 
@@ -359,6 +393,16 @@ impl SystemMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_bounds() {
+        assert_eq!(SystemMonitor::storage_usage(&[]), 0);
+        assert_eq!(SystemMonitor::storage_usage(&[("a".into(), 10, 11)]), 0);
+        assert_eq!(
+            SystemMonitor::storage_usage(&[("a".into(), 100, 50), ("b".into(), 300, 50)]),
+            75
+        );
+    }
 
     #[test]
     fn test_system_monitor() {

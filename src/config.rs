@@ -1,128 +1,136 @@
-use crate::models::{SetupDto, Theme};
-use ini::Ini;
-use std::str::FromStr;
+use crate::models::SetupDto;
+use ini::{Ini, ParseOption};
+use std::{fs, io, path::Path};
+use tempfile::NamedTempFile;
 
-/// ConfigManager handles reading and writing the setup.ini file.
-pub struct ConfigManager {
-    pub file_path: String,
+const KEYS: [(&str, &str); 5] = [
+    ("serverName", "WARD_NAME"),
+    ("theme", "WARD_THEME"),
+    ("port", "WARD_PORT"),
+    ("enableFog", "WARD_FOG"),
+    ("backgroundColor", "WARD_BACKGROUND"),
+];
+
+fn parse([name, theme, port, fog, color]: [Option<String>; 5]) -> Result<SetupDto, String> {
+    let mut dto = SetupDto {
+        server_name: name.unwrap_or_else(|| "Ward".into()),
+        theme: theme
+            .as_deref()
+            .unwrap_or("light")
+            .parse()
+            .map_err(|_| "theme must be light or dark")?,
+        port: port
+            .as_deref()
+            .unwrap_or("4000")
+            .parse()
+            .map_err(|_| "port must be in range 1024-65535")?,
+        enable_fog: fog
+            .as_deref()
+            .unwrap_or("true")
+            .parse()
+            .map_err(|_| "enableFog must be true or false")?,
+        background_color: color.unwrap_or_else(|| "default".into()),
+    };
+    dto.normalize_and_validate()?;
+    Ok(dto)
 }
 
-impl ConfigManager {
-    /// Create a new ConfigManager with the given file path.
-    pub fn new(file_path: &str) -> Self {
-        Self {
-            file_path: file_path.to_string(),
+pub fn environment() -> Result<Option<SetupDto>, String> {
+    let mut values = [const { None }; 5];
+    for (slot, (_, key)) in values.iter_mut().zip(KEYS) {
+        if let Some(value) = std::env::var_os(key) {
+            *slot = Some(
+                value
+                    .into_string()
+                    .map_err(|_| format!("{key} must be valid Unicode"))?,
+            );
         }
     }
-
-    /// Check if the application has been configured by verifying the ini file has valid config.
-    pub fn is_configured(&self) -> bool {
-        self.read_config().is_some()
+    if values.iter().all(Option::is_none) {
+        return Ok(None);
     }
+    parse(values)
+        .map(Some)
+        .map_err(|e| format!("Invalid WARD_* environment configuration: {e}"))
+}
 
-    /// Read the current configuration from the ini file.
-    pub fn read_config(&self) -> Option<SetupDto> {
-        let i = Ini::load_from_file(&self.file_path).ok()?;
-        let section = i.section(Some("setup"))?;
-
-        let server_name = section.get("serverName").unwrap_or("Ward").to_string();
-        let theme = Theme::from_str(section.get("theme").unwrap_or("light")).ok()?;
-        let port = section.get("port").unwrap_or("4000").parse::<u16>().ok()?;
-        let enable_fog = section
-            .get("enableFog")
-            .unwrap_or("true")
-            .parse::<bool>()
-            .ok()?;
-        let background_color = section
-            .get("backgroundColor")
-            .unwrap_or("default")
-            .to_string();
-
-        Some(SetupDto {
-            server_name,
-            theme,
-            port,
-            enable_fog,
-            background_color,
-        })
+pub fn read(path: &Path) -> Result<Option<SetupDto>, String> {
+    let text = match fs::read_to_string(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result.map_err(|e| e.to_string())?,
+    };
+    if text.trim().is_empty() {
+        return Ok(None);
     }
+    // rust-ini writes unquoted values. Treat leading apostrophes as literal text.
+    let ini = Ini::load_from_str_opt(
+        &text,
+        ParseOption {
+            enabled_quote: false,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let section = ini
+        .section(Some("setup"))
+        .ok_or("missing [setup] section")?;
+    parse(KEYS.map(|(key, _)| section.get(key).map(str::to_owned))).map(Some)
+}
 
-    /// Write the configuration to the ini file.
-    pub fn write_config(&self, setup_dto: &SetupDto) -> Result<(), String> {
-        let mut conf = Ini::new();
-        conf.with_section(Some("setup"))
-            .set("serverName", setup_dto.server_name.clone())
-            .set("theme", setup_dto.theme.to_string())
-            .set("port", setup_dto.port.to_string())
-            .set("enableFog", setup_dto.enable_fog.to_string())
-            .set("backgroundColor", setup_dto.background_color.clone());
-
-        conf.write_to_file(&self.file_path)
-            .map_err(|e| e.to_string())
-    }
+pub fn write(path: &Path, dto: &SetupDto) -> io::Result<()> {
+    dto.validate().map_err(io::Error::other)?;
+    let mut ini = Ini::new();
+    ini.with_section(Some("setup"))
+        .set("serverName", dto.server_name.trim())
+        .set("theme", dto.theme.to_string())
+        .set("port", dto.port.to_string())
+        .set("enableFog", dto.enable_fog.to_string())
+        .set("backgroundColor", &dto.background_color);
+    let mut file = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    ini.write_to(&mut file)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-
     #[test]
-    fn test_config_manager() {
-        let path = "test_setup.ini";
-        let _ = fs::remove_file(path); // Ensure clean state
-
-        let config_manager = ConfigManager::new(path);
-
-        // Should not be configured initially
-        assert!(!config_manager.is_configured());
-        assert!(config_manager.read_config().is_none());
-
-        let setup_dto = SetupDto {
-            server_name: "TestServer".to_string(),
-            theme: Theme::Dark,
-            port: 4000,
-            enable_fog: false,
-            background_color: "#123456".to_string(),
-        };
-
-        // Write config
-        assert!(config_manager.write_config(&setup_dto).is_ok());
-        assert!(config_manager.is_configured());
-
-        // Read config
-        let read_dto = config_manager.read_config().unwrap();
-        assert_eq!(read_dto.server_name, "TestServer");
-        assert_eq!(read_dto.theme, Theme::Dark);
-        assert_eq!(read_dto.port, 4000);
-        assert!(!read_dto.enable_fog);
-        assert_eq!(read_dto.background_color, "#123456");
-
-        // Clean up
-        let _ = fs::remove_file(path);
+    fn round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("setup.ini");
+        assert!(read(&path).unwrap().is_none());
+        for name in ["Ward", "'Lab", "'Lab'", " Bob ", "Bob's", r#"A\B"#, "#Lab"] {
+            let dto = parse([
+                Some(name.into()),
+                Some("dark".into()),
+                Some("8200".into()),
+                Some("false".into()),
+                Some("#123456".into()),
+            ])
+            .unwrap();
+            write(&path, &dto).unwrap();
+            assert_eq!(read(&path).unwrap().unwrap(), dto);
+        }
     }
 
     #[test]
-    fn test_invalid_config_is_not_configured() {
-        let path = "test_invalid_setup.ini";
-        let _ = fs::remove_file(path);
-
-        fs::write(
-            path,
-            r#"[setup]
-serverName=Ward
-theme=light
-port=not_a_number
-enableFog=true
-backgroundColor=default
-"#,
-        )
-        .unwrap();
-
-        let config_manager = ConfigManager::new(path);
-        assert!(!config_manager.is_configured());
-        assert!(config_manager.read_config().is_none());
-
-        let _ = fs::remove_file(path);
+    fn malformed_config_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("setup.ini");
+        for setting in [
+            "port=0",
+            "port=80",
+            "port=abc",
+            "port=65536",
+            "theme=red",
+            "enableFog=yes",
+            "backgroundColor=red",
+            "serverName= ",
+        ] {
+            fs::write(&path, format!("[setup]\n{setting}\n")).unwrap();
+            assert!(read(&path).is_err(), "{setting}");
+        }
     }
 }

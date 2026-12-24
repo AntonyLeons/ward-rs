@@ -60,7 +60,7 @@ function showCards()
             {
                 versionLabel.style.opacity = "1";
             }
-        }, 70 * i);
+        }, prefersReducedMotion() ? 0 : 70 * i);
     }
 }
 
@@ -84,99 +84,78 @@ function getRandomSequenceArray()
     return buffer;
 }
 
-/**
- * Sending ajax request to receive usage info
- */
+const failedPolls = new Set();
+let uptimeSampleTime;
+
+function updateStatus(endpoint, failed)
+{
+    if (failed) failedPolls.add(endpoint);
+    else failedPolls.delete(endpoint);
+    const banner = document.getElementById("connection-status");
+    banner.hidden = failedPolls.size === 0;
+    banner.textContent = banner.hidden ? "" :
+        "Updates interrupted. Last known values shown for " + [...failedPolls].join(", ") + ". Retrying…";
+}
+
+function poll(xhr, endpoint, apply)
+{
+    if (xhr.readyState !== 0 && xhr.readyState !== 4) return;
+    xhr.open("GET", "/api/" + endpoint);
+    xhr.timeout = 5000;
+    xhr.responseType = "json";
+    xhr.onloadend = () => {
+        try {
+            if (xhr.status !== 200 || !xhr.response) throw new Error("Missing reading");
+            apply(xhr.response);
+            updateStatus(endpoint, false);
+        } catch {
+            updateStatus(endpoint, true);
+        }
+    };
+    xhr.send();
+}
+
 function sendUsageRequest()
 {
-    if ((usageXHR.readyState !== 0) && (usageXHR.readyState !== 4))
-    {
-        return;
-    }
-
-    usageXHR.onreadystatechange = function()
-    {
-        if ((this.readyState === 4) && (this.status === 200))
-        {
-            const response = JSON.parse(this.response);
-
-            labelsTick(response);
-            chartTick(response);
-        }
-    }
-
-    usageXHR.open("GET", "/api/usage");
-    usageXHR.send();
+    poll(usageXHR, "usage", data => {
+        const values = [data.processor, data.ram, data.storage];
+        if (!values.every(v => Number.isInteger(v) && v >= 0 && v <= 100))
+            throw new Error("Invalid usage");
+        labelsTick(data);
+        chartTick(data);
+    });
 }
 
-/**
- * Sending ajax request to receive info about server
- */
 function sendInfoRequest()
 {
-    if ((infoXHR.readyState !== 0) && (infoXHR.readyState !== 4))
-    {
-        return;
-    }
-
-    infoXHR.onreadystatechange = function()
-    {
-        if ((this.readyState === 4) && (this.status === 200))
-        {
-            const response = JSON.parse(this.response);
-
-            currentClockSpeed.innerHTML = response.processor.clockSpeed;
-            currentProcCount.innerHTML = response.machine.procCount;
-            currentTotalStorage.innerHTML = response.storage.total;
-            currentDiskCount.innerHTML = response.storage.diskCount;
-        }
-    }
-
-    infoXHR.open("GET", "/api/info");
-    infoXHR.send();
+    poll(infoXHR, "info", data => {
+        const fields = [data.processor.clockSpeed, data.machine.procCount,
+            data.storage.total, data.storage.diskCount];
+        if (!fields.every(v => typeof v === "string")) throw new Error("Invalid info");
+        [currentClockSpeed, currentProcCount, currentTotalStorage, currentDiskCount]
+            .forEach((element, i) => element.textContent = fields[i]);
+    });
 }
 
-/**
- * Sending ajax request to receive server uptime
- */
 function sendUptimeRequest()
 {
-    if ((uptimeXHR.readyState !== 0) && (uptimeXHR.readyState !== 4))
-    {
-        return;
-    }
-
-    uptimeXHR.onreadystatechange = function()
-    {
-        if ((this.readyState === 4) && (this.status === 200))
-        {
-            const response = JSON.parse(this.response);
-
-            const d = Number(response.days);
-            const h = Number(response.hours);
-            const m = Number(response.minutes);
-            const s = Number(response.seconds);
-
-            if (!Number.isNaN(d) && !Number.isNaN(h) && !Number.isNaN(m) && !Number.isNaN(s))
-            {
-                uptimeTotalSeconds = ((d * 24 + h) * 60 + m) * 60 + s;
-                renderUptime();
-            }
-        }
-    }
-
-    uptimeXHR.open("GET", "/api/uptime");
-    uptimeXHR.send();
+    poll(uptimeXHR, "uptime", data => {
+        const parts = [data.days, data.hours, data.minutes, data.seconds];
+        if (!parts.every(v => /^\d+$/.test(v))) throw new Error("Invalid uptime");
+        const [d, h, m, s] = parts.map(Number);
+        uptimeTotalSeconds = ((d * 24 + h) * 60 + m) * 60 + s;
+        uptimeSampleTime = performance.now();
+        renderUptime();
+    });
 }
 
 function tickUptimeSecond()
 {
-    if (uptimeTotalSeconds === undefined)
-    {
+    if (uptimeTotalSeconds === undefined || failedPolls.size) return;
+    if (performance.now() - uptimeSampleTime > 36000) {
+        updateStatus("uptime", true);
         return;
     }
-
-    uptimeTotalSeconds += 1;
     renderUptime();
 }
 
@@ -189,62 +168,14 @@ function renderUptime()
 
     const pad2 = (n) => String(n).padStart(2, "0");
 
-    const total = uptimeTotalSeconds;
+    const total = uptimeTotalSeconds + Math.floor((performance.now() - uptimeSampleTime) / 1000);
     const d = Math.floor(total / 86400);
     const h = Math.floor((total % 86400) / 3600);
     const m = Math.floor((total % 3600) / 60);
     const s = Math.floor(total % 60);
 
-    days.innerHTML = pad2(d);
-    hours.innerHTML = pad2(h);
-    minutes.innerHTML = pad2(m);
-    seconds.innerHTML = pad2(s);
-}
-
-/**
- * Animates clouds
- *
- * @param {*} new page
- */
-function setCloudAnimation(newSquareScale)
-{
-    switch (newSquareScale)
-    {
-        case 1:
-        {
-            cloudLeft.style.animation = "fade-in-cloud-left 0.3s forwards";
-            cloudRight.style.animation = "fade-in-cloud-right 0.3s forwards";
-            break;
-        }
-        case 2:
-        {
-            cloudLeft.style.animation = "fade-out-cloud-left 0.3s forwards";
-            cloudRight.style.animation = "fade-out-cloud-right 0.3s forwards";
-            break;
-        }
-    }
-}
-
-/**
- * Changes opacity of control
- *
- * @param {*} new page
- */
-function setControlOpacity(newSquareScale)
-{
-    switch (newSquareScale)
-    {
-        case 1:
-        {
-            firstControl.style.opacity = "0.5";
-            secondControl.style.opacity = "1";
-            break;
-        }
-        case 2:
-        {
-            firstControl.style.opacity = "1";
-            secondControl.style.opacity = "0.5";
-            break;
-        }
-    }
+    days.textContent = pad2(d);
+    hours.textContent = pad2(h);
+    minutes.textContent = pad2(m);
+    seconds.textContent = pad2(s);
 }

@@ -1,7 +1,8 @@
 <!DOCTYPE html>
-<html xmlns:th = "http://www.thymeleaf.org" id = "html" theme = "light" enableFog = "true" backgroundColor = "default">
+<html xmlns:th = "http://www.thymeleaf.org" id = "html" lang="en" theme = "light" enableFog = "true" backgroundColor = "default">
     <head>
         <meta charset = "UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>Welcome</title>
         <link rel = "shortcut icon" type = "image/x-icon" href="/img/ico/favicon.ico" />
         <link rel = "stylesheet" type = "text/css" href="/css/assets/bootstrap.min.css" />
@@ -40,10 +41,10 @@
                 <div class = "logo">WARD</div>
                 <div class = "logo-description">SERVER DASHBOARD</div>
                 <div class = "clouds">
-                    <img class = "first" src="/img/logo/clouds/left.png" />
-                    <img class = "second" src="/img/logo/clouds/right.png" />
+                    <img alt="" class = "first" src="/img/logo/clouds/left.png" />
+                    <img alt="" class = "second" src="/img/logo/clouds/right.png" />
                 </div>
-                <img class = "background" src="/img/logo/background.png" />
+                <img alt="" class = "background" src="/img/logo/background.png" />
                 <div class = "form">
                     <div class = "form-squares-grid">
                         <div class = "first"></div>
@@ -52,7 +53,7 @@
                     </div>
                     <div class = "label-main-settings">MAIN SETTINGS</div>
                     <div class = "main-settings">
-                        <input id = "server-name" type = "text" maxlength = "10" placeholder = "Server Name" />
+                        <input id = "server-name" type = "text" aria-label="Server name" placeholder = "Server Name" />
                         <div class = "main-settings-underline first"></div>
                     </div>
                     <div class = "label-additional-settings">ADDITIONAL SETTINGS</div>
@@ -67,7 +68,7 @@
                         </div>
                         <label class = "label-additional-settings"><span>ENABLE BACKGROUND FOG</span><input id = "fog-toggle" class = "fog-toggle" type = "checkbox" name = "enableFog" checked></label>
                         <label class = "label-additional-settings" title="Disable Fog to select"><span>SELECT BACKGROUND COLOR</span><input id = "color-selector" class = "color-selector" type = "color" value="#e5e5e5" disabled></label>
-                        <input id = "port" class = "port" type = "text" maxlength = "5" placeholder = "Application Port" value="{{ port }}" {% if port_overridden %}disabled title="Port is overridden by command-line flag or environment variable" style="opacity: 0.5;"{% endif %} />
+                        <input id = "port" class = "port" type = "text" aria-label="Application port" inputmode="numeric" maxlength = "5" placeholder = "Application Port" value="{{ port }}" {% if port_overridden %}disabled title="Port is overridden by command-line flag" style="opacity: 0.5;"{% endif %} />
                     </div>
                     <input id = "submit" class = "submit" type = "button" value = "LAUNCH" />
                 </div>
