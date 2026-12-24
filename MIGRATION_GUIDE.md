@@ -6,8 +6,8 @@ Replace the Java service with the Rust executable for your platform. The local C
 
 1. Back up `setup.ini` and start Ward from the directory containing it. Check the [configuration table](README.md#config) for accepted values. Remove enclosing quotes from manually quoted settings. Quotes in server names are now literal.
 2. Choose a port between 1024 and 65535. A CLI flag such as `./ward-rs --port 8080` takes priority. Without environment settings, Ward uses the saved port or 4000.
-3. Supplying any of `WARD_NAME`, `WARD_THEME`, `WARD_PORT`, `WARD_FOG` or `WARD_BACKGROUND` regenerates the configuration with defaults for unspecified settings. Invalid values stop startup.
-4. With an empty or missing file and no environment settings, complete first-run setup using the one-time code from the terminal. Restart after changing the listening port or editing the file.
+3. Supplying any of `WARD_NAME`, `WARD_THEME`, `WARD_PORT`, `WARD_FOG` or `WARD_BACKGROUND` regenerates the configuration with defaults for unspecified settings. Invalid settings produce warnings and fall back to defaults per field. Ward skips automatic file replacement if an environment value is invalid or the file cannot be read or parsed.
+4. With an empty or missing file and no environment settings, complete first-run setup directly in your browser. Restart after changing the listening port or editing the file.
 
 ## Docker
 
@@ -15,4 +15,4 @@ See [docker-compose.yml](docker-compose.yml) for local publishing without extra 
 
 ## Dashboard access
 
-The setup code protects initial writes only. Keep dashboard and API access on a trusted network or behind an authenticated HTTPS proxy.
+Anyone who can reach an unconfigured instance can complete the first save. Keep dashboard and API access on a trusted network or behind an authenticated HTTPS proxy.

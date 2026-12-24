@@ -27,7 +27,6 @@ struct AppState {
     metrics: watch::Receiver<Snapshot>,
     config: Mutex<Option<SetupDto>>,
     path: PathBuf,
-    token: Option<String>,
     active_port: u16,
     port_overridden: bool,
 }
@@ -36,8 +35,8 @@ struct AppState {
 #[command(author, version, about = "Ward dashboard")]
 struct Args {
     /// Port to run the server on (1024-65535)
-    #[arg(short, long, value_parser = port_in_range)]
-    port: Option<u16>,
+    #[arg(short, long, allow_negative_numbers = true)]
+    port: Option<String>,
 }
 
 fn port_in_range(s: &str) -> Result<u16, String> {
@@ -49,38 +48,30 @@ async fn main() -> Result<(), String> {
     tracing_subscriber::fmt::init();
     let args = Args::parse();
     let path = PathBuf::from("setup.ini");
-    let config = if let Some(dto) = config::environment()? {
-        if let Err(e) = config::write(&path, &dto) {
-            tracing::warn!("Using environment settings without persisting setup.ini: {e}");
-        }
-        Some(dto)
-    } else {
-        config::read(&path).map_err(|e| format!("Cannot load setup.ini: {e}"))?
-    };
-    let port = args
+    let config = config::load(&path, |key| std::env::var_os(key));
+    let cli_port = args
         .port
+        .as_deref()
+        .and_then(|value| match port_in_range(value) {
+            Ok(port) => Some(port),
+            Err(e) => {
+                tracing::warn!("Ignoring invalid --port: {e}");
+                None
+            }
+        });
+    let port = cli_port
         .or_else(|| config.as_ref().map(|c| c.port))
         .unwrap_or(4000);
     let addr = format!("0.0.0.0:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| format!("Cannot listen on {addr}: {e}"))?;
-    let token = if config.is_none() {
-        let mut bytes = [0u8; 16];
-        getrandom::getrandom(&mut bytes).map_err(|e| e.to_string())?;
-        let code = format!("{:032x}", u128::from_be_bytes(bytes));
-        eprintln!("One-time Ward setup code: {code}");
-        Some(code)
-    } else {
-        None
-    };
     let app = router(Arc::new(AppState {
         metrics: SystemMonitor::start(),
         config: Mutex::new(config),
         path,
-        token,
         active_port: port,
-        port_overridden: args.port.is_some(),
+        port_overridden: cli_port.is_some(),
     }));
     tracing::info!("Listening on {addr}");
     axum::serve(listener, app).await.map_err(|e| e.to_string())
@@ -228,18 +219,8 @@ fn reply(status: StatusCode, message: impl Into<String>) -> Response {
 
 async fn setup_handler(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(mut payload): Json<SetupDto>,
 ) -> Response {
-    let supplied = headers
-        .get("x-ward-setup-code")
-        .and_then(|v| v.to_str().ok());
-    if supplied.is_none() || supplied != state.token.as_deref() {
-        return reply(
-            StatusCode::FORBIDDEN,
-            "Check the setup code in the Ward terminal.",
-        );
-    }
     if let Err(message) = payload.normalize_and_validate() {
         return reply(StatusCode::BAD_REQUEST, message);
     }

@@ -12,7 +12,6 @@ fn test_state() -> (Arc<AppState>, tempfile::TempDir) {
         metrics: SystemMonitor::start(),
         path: dir.path().join("setup.ini"),
         config: Mutex::new(None),
-        token: Some("test".into()),
         active_port: 4000,
         port_overridden: false,
     });
@@ -91,7 +90,6 @@ async fn test_api_setup() {
                 .method("POST")
                 .uri("/api/setup")
                 .header("content-type", "application/json")
-                .header("x-ward-setup-code", "test")
                 .body(Body::from(setup_json))
                 .unwrap(),
         )
@@ -119,7 +117,6 @@ async fn test_api_setup_validation_error() {
                 .method("POST")
                 .uri("/api/setup")
                 .header("content-type", "application/json")
-                .header("x-ward-setup-code", "test")
                 .body(Body::from(setup_json))
                 .unwrap(),
         )
@@ -154,7 +151,6 @@ async fn test_api_setup_body_limit() {
                 .method("POST")
                 .uri("/api/setup")
                 .header("content-type", "application/json")
-                .header("x-ward-setup-code", "test")
                 .body(Body::from(setup_json))
                 .unwrap(),
         )
@@ -164,29 +160,21 @@ async fn test_api_setup_body_limit() {
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
-fn setup_request(code: &str, name: &str) -> Request<Body> {
+fn setup_request(name: &str) -> Request<Body> {
     let body = serde_json::json!({"serverName":name,"theme":"dark","port":4200,"enableFog":false,"backgroundColor":"default"});
     Request::post("/api/setup")
         .header("content-type", "application/json")
-        .header("x-ward-setup-code", code)
         .body(Body::from(body.to_string()))
         .unwrap()
 }
 
 #[tokio::test]
-async fn setup_is_authorized_once() {
+async fn setup_accepts_only_the_first_save() {
     let (app, dir) = test_app();
     let path = dir.path().join("setup.ini");
-    let denied = app
-        .clone()
-        .oneshot(setup_request("wrong", "Ward"))
-        .await
-        .unwrap();
-    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-    assert!(!path.exists());
     let (a, b) = tokio::join!(
-        app.clone().oneshot(setup_request("test", "First")),
-        app.clone().oneshot(setup_request("test", "Second"))
+        app.clone().oneshot(setup_request("First")),
+        app.clone().oneshot(setup_request("Second"))
     );
     let results = [a.unwrap().status(), b.unwrap().status()];
     assert!(results.contains(&StatusCode::OK) && results.contains(&StatusCode::CONFLICT));
@@ -267,14 +255,10 @@ async fn failed_save_allows_retry() {
     let (app, dir) = test_app();
     let path = dir.path().join("setup.ini");
     std::fs::create_dir(&path).unwrap();
-    let result = app
-        .clone()
-        .oneshot(setup_request("test", "Ward"))
-        .await
-        .unwrap();
+    let result = app.clone().oneshot(setup_request("Ward")).await.unwrap();
     assert_eq!(result.status(), StatusCode::INTERNAL_SERVER_ERROR);
     std::fs::remove_dir(&path).unwrap();
-    let result = app.oneshot(setup_request("test", "Ward")).await.unwrap();
+    let result = app.oneshot(setup_request("Ward")).await.unwrap();
     assert_eq!(result.status(), StatusCode::OK);
 }
 
@@ -282,9 +266,6 @@ async fn failed_save_allows_retry() {
 async fn api_respects_cli_port() {
     let (mut state, _dir) = test_state();
     Arc::get_mut(&mut state).unwrap().port_overridden = true;
-    let response = router(state)
-        .oneshot(setup_request("test", "Ward"))
-        .await
-        .unwrap();
+    let response = router(state).oneshot(setup_request("Ward")).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }

@@ -103,7 +103,7 @@ xattr -d com.apple.quarantine ./ward-macos-arm64
 
 ### Config
 
-Ward reads `setup.ini` in its working directory at startup. If it is missing or empty and no settings are supplied, open the dashboard, choose your settings and select **Launch**. Paste the one-time code printed in the Ward terminal. Keep the terminal logs private and complete setup locally or over HTTPS. Restart an unconfigured instance to generate a new code.
+Ward reads `setup.ini` in its working directory at startup. If it is missing or empty and no settings are supplied, open the dashboard, choose your settings and select **Launch**. Anyone who can reach an unconfigured instance can complete setup. Keep it on a trusted network until you save your settings. Only the first successful save is accepted.
 
 The listening port comes from `--port`, then `WARD_PORT`, then the file, then 4000. Supplying **any** listed environment variable replaces the file settings with environment values and defaults for omitted fields, including port 4000. A CLI override applies to the running instance. Changing the port in the setup page takes effect on restart. Update proxy or container mappings if needed.
 
@@ -115,7 +115,7 @@ The listening port comes from `--port`, then `WARD_PORT`, then the file, then 40
 | enableFog       | WARD_FOG        | Either `true` or `false`.                    | true    |
 | backgroundColor | WARD_BACKGROUND | HexColor for background when fog is disabled | default |
 
-Use ports 1024–65535 and server names of 1–32 characters. Surrounding whitespace is removed and quotes in names are literal. Invalid settings stop startup with an error. Restart after editing the file. Ward saves by replacing the file atomically, so the containing directory must be writable. In containers, mount a directory rather than a single settings file. Environment settings remain active if persistence fails and Ward logs a warning.
+Use ports 1024–65535 and server names of 1–32 characters. Surrounding whitespace is removed and quotes in names are literal. Ward warns about invalid values and uses the default for each affected field. It ignores an invalid CLI port. If the file cannot be read or parsed, Ward starts with defaults or environment settings and leaves the file untouched. Invalid environment values also prevent automatic file replacement. Restart after editing the file. Ward saves by replacing the file atomically, so the containing directory must be writable. In containers, mount a directory rather than a single settings file. Environment settings remain active if persistence fails and Ward logs a warning.
 
 CPU and memory refresh about every second. Process counts, disk capacity and disk usage refresh about every ten seconds. Storage totals cover visible mounted filesystems, excluding overlay, tmpfs, devtmpfs, shm and squashfs. Unix mounts with the same device ID count once. Other platforms use mount paths. Shared storage pools with separate filesystem IDs can still overlap. These totals describe mounted capacity, not physical drive inventory.
 

@@ -21,17 +21,18 @@ function setup() {
         window: {location: {href: "http://example.test:4000/", assign: url => redirects.push(url)}},
         Swal: {fire(options) {
             dialogs.push(options);
-            return Promise.resolve({isConfirmed: true, value: "a".repeat(32)});
+            return Promise.resolve();
         }}
     });
     vm.runInContext(fs.readFileSync("assets/js/setup.js", "utf8"), context);
     return {context, submit, setupXHR, dialogs, headers, redirects};
 }
 
-test("setup sends the code separately and explains the new port", async () => {
+test("setup saves directly and explains the new port", async () => {
     const {context, submit, setupXHR, dialogs, headers, redirects} = setup();
     await context.sendSetupRequest(submit);
-    assert.equal(headers["X-Ward-Setup-Code"], "a".repeat(32));
+    assert.deepEqual(headers, {"Content-Type": "application/json"});
+    assert.equal(dialogs.length, 0);
     assert.equal(setupXHR.body.serverName, "Lab");
     assert.equal(setupXHR.body.port, 8200);
     setupXHR.status = 200;
@@ -41,8 +42,8 @@ test("setup sends the code separately and explains the new port", async () => {
     assert.deepEqual(redirects, ["/"]);
 });
 
-test("setup distinguishes validation, authorization, storage and connection errors", async () => {
-    for (const [status, title] of [[400, "Check your settings"], [403, "Invalid setup code"],
+test("setup distinguishes validation, storage and connection errors", async () => {
+    for (const [status, title] of [[400, "Check your settings"],
         [500, "Server error"], [0, "Connection failed"]]) {
         const {context, submit, setupXHR, dialogs, redirects} = setup();
         await context.sendSetupRequest(submit);
@@ -54,7 +55,7 @@ test("setup distinguishes validation, authorization, storage and connection erro
     }
 });
 
-test("setup validates before prompting for a code", async () => {
+test("setup validates before saving", async () => {
     const {context, submit, setupXHR, dialogs} = setup();
     context.serverName.value = "a".repeat(33);
     await context.sendSetupRequest(submit);

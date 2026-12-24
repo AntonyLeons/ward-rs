@@ -94,24 +94,12 @@ async function sendSetupRequest(submit)
     if (!Number.isInteger(data.port) || data.port < 1024 || data.port > 65535)
         return Swal.fire({icon: "error", title: "Enter a port from 1024 to 65535"});
 
-    const code = await Swal.fire({
-        title: "One-time setup code",
-        input: "password",
-        inputLabel: "Paste the code printed in the Ward server terminal.",
-        showCancelButton: true,
-        confirmButtonText: "Save settings"
-    });
-    if (!code.isConfirmed) return;
-    if (!/^[a-f0-9]{32}$/.test(code.value.trim()))
-        return Swal.fire({icon: "error", title: "Check the setup code"});
-
     submit.disabled = true;
     submit.value = "SAVING…";
     setupXHR.open("POST", "/api/setup");
     setupXHR.timeout = 10000;
     setupXHR.responseType = "json";
     setupXHR.setRequestHeader("Content-Type", "application/json");
-    setupXHR.setRequestHeader("X-Ward-Setup-Code", code.value.trim());
     setupXHR.onloadend = async () => {
         if (setupXHR.status === 200 || setupXHR.status === 409) {
             if (setupXHR.status === 200 && data.port !== Number(port.defaultValue)) {
@@ -133,7 +121,7 @@ async function sendSetupRequest(submit)
         Swal.fire({
             icon: "error",
             title: !status ? "Connection failed" : status >= 500 ? "Server error" :
-                status === 403 ? "Invalid setup code" : "Check your settings",
+                "Check your settings",
             text: setupXHR.response?.message || "Could not save settings. Please try again."
         });
     };
