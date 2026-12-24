@@ -11,7 +11,7 @@ Replace the Java service with the Rust executable for your platform. The local C
 
 ## Docker
 
-See [docker-compose.yml](docker-compose.yml) for local publishing without extra capabilities or a host root mount. Container process counts and disk totals reflect what the container can see. Use the native binary for host metrics. For file persistence, mount a writable directory at `/app` and ensure the container user can replace files there. Environment settings override that file at startup.
+See [docker-compose.yml](docker-compose.yml) for local publishing without extra capabilities. Compose mounts the host root read-only at `/host`. Remove this volume if Ward should have no access to host files. On OrbStack, Ward reports the Mac root share as a single disk when available. The OS label identifies OrbStack, and the process count reflects the container. Use the native binary for host metrics. For file persistence, mount a writable directory at `/app` and ensure the container user can replace files there. Environment settings override that file at startup.
 
 ## Dashboard access
 

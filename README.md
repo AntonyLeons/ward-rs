@@ -36,7 +36,7 @@ ward-rs is the newer, faster, lighter Ward.
 
 Also see the example [docker-compose.yml](https://github.com/AntonyLeons/ward-rs/blob/main/docker-compose.yml) file in the root directory.
 
-The Docker examples publish only to the local machine. For remote viewing, use a trusted network or an authenticated HTTPS reverse proxy. The dashboard and metrics API are public to clients that can reach the service. Container metrics reflect the processes and filesystems visible inside the container. The optional Compose mount reads the host OS label only. Run the native binary for host-level visibility.
+The Docker examples publish only to the local machine. For remote viewing, use a trusted network or an authenticated HTTPS reverse proxy. The dashboard and metrics API are public to clients that can reach the service. Container metrics reflect the processes and filesystems visible inside the container. Compose mounts `/:/host:ro`, which lets Ward read accessible host files and includes additional mounted filesystems in storage totals. On OrbStack, Ward uses the Mac root share at `/host/mnt/mac` when available. It counts that share once and excludes its aliases and the VM disk. The OS label comes from the mounted host’s `PRETTY_NAME` when available. CPU, memory, swap and uptime still describe the Linux VM, and the process count reflects the container. Remove the volume for the same isolation as the Docker command above. Run the native binary for host-level visibility.
 
 ## Executable
 

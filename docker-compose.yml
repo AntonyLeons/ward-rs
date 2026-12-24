@@ -15,6 +15,5 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # Optional on Linux, for the host OS label only
-    # volumes:
-    #   - /etc/os-release:/host/etc/os-release:ro
+    volumes:
+      - /:/host:ro

@@ -15,7 +15,7 @@ pub struct SystemMonitor {
     sys: System,
     disks: Disks,
     storage: Vec<(String, u64, u64)>,
-    main_storage: String,
+    hardware_model: String,
     operating_system: String,
 }
 
@@ -31,7 +31,8 @@ impl SystemMonitor {
                     monitor.sys.refresh_cpu_all();
                     Self::refresh_processes(&mut monitor.sys);
                     monitor.disks.refresh(true);
-                    monitor.storage = Self::get_filtered_disks(&monitor.disks);
+                    monitor.storage =
+                        Self::get_filtered_disks(&monitor.disks, &monitor.hardware_model);
                     last_inventory = Instant::now();
                 } else {
                     monitor.sys.refresh_cpu_usage();
@@ -68,20 +69,13 @@ impl SystemMonitor {
         sys.refresh_memory();
         Self::refresh_processes(&mut sys);
         let disks = Disks::new_with_refreshed_list();
-        let storage = Self::get_filtered_disks(&disks);
-        let mut main_storage = Self::get_hardware_storage_model();
-        if main_storage == "Undefined" {
-            main_storage = storage
-                .first()
-                .map(|v| v.0.clone())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "Disk".into());
-        }
+        let hardware_model = Self::get_hardware_storage_model();
+        let storage = Self::get_filtered_disks(&disks, &hardware_model);
         Self {
             sys,
             disks,
             storage,
-            main_storage,
+            hardware_model,
             operating_system: Self::get_os_info(),
         }
     }
@@ -98,14 +92,30 @@ impl SystemMonitor {
         format!("mount:{}", disk.mount_point().display())
     }
 
+    fn is_mac_root(path: &std::path::Path, fs: &std::ffi::OsStr, source: &std::ffi::OsStr) -> bool {
+        path == std::path::Path::new("/host/mnt/mac") && fs == "virtiofs" && source == "mac"
+    }
+
     /// Get list of active, unique, non-virtual disks.
-    fn get_filtered_disks(disks: &Disks) -> Vec<(String, u64, u64)> {
+    fn get_filtered_disks(disks: &Disks, hardware_model: &str) -> Vec<(String, u64, u64)> {
+        // OrbStack exports the Mac root and aliases of its directories alongside
+        // the VM backing store. Only the root share represents the Mac capacity.
+        if let Some(root) = disks.list().iter().find(|disk| {
+            Self::is_mac_root(disk.mount_point(), disk.file_system(), disk.name())
+                && disk.total_space() > 0
+        }) {
+            return vec![(
+                "Mac storage".into(),
+                root.total_space(),
+                root.available_space(),
+            )];
+        }
+
         let mut unique_disks = std::collections::HashSet::new();
         let mut result = Vec::new();
 
         for disk in disks.list() {
             let fs = disk.file_system().to_string_lossy().to_lowercase();
-            let name = disk.name().to_string_lossy().to_string();
 
             // Ignore virtual file systems to prevent double counting in Docker
             if fs == "overlay"
@@ -119,6 +129,11 @@ impl SystemMonitor {
 
             let total = disk.total_space();
             if total > 0 && unique_disks.insert(Self::filesystem_id(disk)) {
+                let name = if result.is_empty() && hardware_model != "Undefined" {
+                    hardware_model.to_owned()
+                } else {
+                    disk.name().to_string_lossy().into_owned()
+                };
                 result.push((name, total, disk.available_space()));
             }
         }
@@ -208,27 +223,30 @@ impl SystemMonitor {
         "Undefined".to_string()
     }
 
-    /// Try to determine the host OS, especially useful when running in Docker
+    fn os_release_label(content: &str) -> Option<String> {
+        let field = |key: &str| {
+            content
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .find(|(name, _)| name.trim() == key)
+                .map(|(_, value)| value.trim().trim_matches(['"', '\'']).trim())
+                .filter(|value| !value.is_empty())
+        };
+        if let Some(label) = field("PRETTY_NAME") {
+            return Some(label.to_owned());
+        }
+        let name = field("NAME")?;
+        Some(match field("VERSION_ID") {
+            Some(version) => format!("{name} {version}"),
+            None => name.to_owned(),
+        })
+    }
+
     fn get_os_info() -> String {
-        if let Ok(content) = std::fs::read_to_string("/host/etc/os-release") {
-            let mut name = String::new();
-            let mut version = String::new();
-            for line in content.lines() {
-                if line.starts_with("NAME=") {
-                    name = line
-                        .trim_start_matches("NAME=")
-                        .trim_matches('"')
-                        .to_string();
-                } else if line.starts_with("VERSION_ID=") {
-                    version = line
-                        .trim_start_matches("VERSION_ID=")
-                        .trim_matches('"')
-                        .to_string();
-                }
-            }
-            if !name.is_empty() {
-                return format!("{name} {version}").trim().to_string();
-            }
+        if let Ok(content) = std::fs::read_to_string("/host/etc/os-release")
+            && let Some(label) = Self::os_release_label(&content)
+        {
+            return label;
         }
 
         let mut os_name = System::name().unwrap_or_else(|| "Unknown".to_string());
@@ -323,7 +341,11 @@ impl SystemMonitor {
         let swap_amount = format!("{} Swap", Self::get_converted_capacity(swap_bytes));
 
         let storage = StorageDto {
-            main_storage: self.main_storage.clone(),
+            main_storage: filtered
+                .first()
+                .map(|(name, _, _)| name.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Disk".into()),
             total: storage_total_formatted,
             disk_count: disk_count_str,
             swap_amount,
@@ -389,6 +411,43 @@ impl SystemMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_os_labels() {
+        for (text, expected) in [
+            ("PRETTY_NAME=\"OrbStack\"", Some("OrbStack")),
+            (
+                "NAME=Linux\nPRETTY_NAME='Linux Mint 22'",
+                Some("Linux Mint 22"),
+            ),
+            (
+                "PRETTY_NAME=\"\"\nNAME=Linux\nVERSION_ID=13",
+                Some("Linux 13"),
+            ),
+            ("NAME=Linux", Some("Linux")),
+            ("VERSION_ID=13", None),
+        ] {
+            assert_eq!(SystemMonitor::os_release_label(text).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn mac_root_excludes_aliases_and_vm_disks() {
+        let mounts = [
+            ("/host/Users", "virtiofs", "mac"),
+            ("/host/mnt/mac/System", "virtiofs", "mac"),
+            ("/host/mnt/mac", "virtiofs", "mac"),
+            ("/host/mnt/mac", "ext4", "/dev/sda1"),
+            ("/host/opt/orbstack-guest/data", "btrfs", "/dev/vdb1"),
+        ];
+        let selected: Vec<_> = mounts
+            .into_iter()
+            .filter(|&(path, fs, source)| {
+                SystemMonitor::is_mac_root(path.as_ref(), fs.as_ref(), source.as_ref())
+            })
+            .collect();
+        assert_eq!(selected, [("/host/mnt/mac", "virtiofs", "mac")]);
+    }
 
     #[test]
     fn storage_bounds() {
