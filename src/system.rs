@@ -365,11 +365,7 @@ impl SystemMonitor {
             .iter()
             .map(|(_, t, a)| u128::from(t.saturating_sub(*a)))
             .sum();
-        if total == 0 {
-            0
-        } else {
-            ((used * 100 + total / 2) / total) as i32
-        }
+        (used * 100 + total / 2).checked_div(total).unwrap_or(0) as i32
     }
 
     /// Get system uptime.
@@ -397,6 +393,8 @@ mod tests {
     #[test]
     fn storage_bounds() {
         assert_eq!(SystemMonitor::storage_usage(&[]), 0);
+        assert_eq!(SystemMonitor::storage_usage(&[("a".into(), 0, 0)]), 0);
+        assert_eq!(SystemMonitor::storage_usage(&[("a".into(), 8, 7)]), 13);
         assert_eq!(SystemMonitor::storage_usage(&[("a".into(), 10, 11)]), 0);
         assert_eq!(
             SystemMonitor::storage_usage(&[("a".into(), 100, 50), ("b".into(), 300, 50)]),
