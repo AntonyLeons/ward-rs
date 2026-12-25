@@ -9,7 +9,7 @@ use tower::ServiceExt;
 fn test_state() -> (Arc<AppState>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let state = Arc::new(AppState {
-        metrics: SystemMonitor::start(),
+        metrics: SystemMonitor::start().unwrap(),
         path: dir.path().join("setup.ini"),
         config: Mutex::new(None),
         active_port: 4000,

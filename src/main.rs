@@ -67,7 +67,7 @@ async fn main() -> Result<(), String> {
         .await
         .map_err(|e| format!("Cannot listen on {addr}: {e}"))?;
     let app = router(Arc::new(AppState {
-        metrics: SystemMonitor::start(),
+        metrics: SystemMonitor::start()?,
         config: Mutex::new(config),
         path,
         active_port: port,
