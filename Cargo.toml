@@ -11,10 +11,13 @@ mime_guess = "2.0.5"
 rust-embed = "8.11.0"
 rust-ini = "0.21.3"
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.149"
 sysinfo = "0.38.4"
-tokio = { version = "1.51.1", features = ["full"] }
-tower = { version = "0.5.3", features = ["util"] }
-tower-http = { version = "0.6.8", features = ["fs", "trace", "set-header"] }
+tempfile = "3"
+tokio = { version = "1.51.1", features = ["macros", "rt-multi-thread", "net", "sync"] }
+tower-http = { version = "0.6.8", features = ["set-header"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
+
+[dev-dependencies]
+serde_json = "1.0.149"
+tower = { version = "0.5.3", features = ["util"] }

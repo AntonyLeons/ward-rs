@@ -14,6 +14,11 @@ function setupInitialization()
     darkThemeSquare = document.getElementById("dark-theme-square");
 
     serverName = document.getElementById("server-name");
+    // Match Rust's Unicode character count, including names containing emoji.
+    serverName.addEventListener("input", () => {
+        if ([...serverName.value].length > 32)
+            serverName.value = [...serverName.value].slice(0, 32).join("");
+    });
     port = document.getElementById("port");
     enableFog = document.getElementById("fog-toggle");
     backgroundColor = document.getElementById("color-selector");
@@ -22,7 +27,7 @@ function setupInitialization()
 
     lightTheme.addEventListener("click", function(event) {changeTheme(event.target || event.srcElement)});
     darkTheme.addEventListener("click", function(event) {changeTheme(event.target || event.srcElement)});
-    submit.addEventListener("click", function(event) {sendSetupRequest(event.target || event.srcElement)});
+    submit.addEventListener("click", () => sendSetupRequest(submit));
     enableFog.addEventListener("change", function(event) {toggleFog()});
     backgroundColor.addEventListener("input", function(event) {changeBackgroundColor()});
 }
@@ -39,7 +44,7 @@ function changeTheme(element)
         lightThemeSquare.style.animation = "fade-in-square 0.5s forwards";
         darkThemeSquare.style.animation = "fade-out-square 0.5s forwards";
 
-        background.setOptions
+        background?.setOptions
         ({
             highlightColor: 0xCAC7E8,
             midtoneColor: 0xBBB7ED,
@@ -56,7 +61,7 @@ function changeTheme(element)
         lightThemeSquare.style.animation = "fade-out-square 0.5s forwards";
         darkThemeSquare.style.animation = "fade-in-square 0.5s forwards";
 
-        background.setOptions
+        background?.setOptions
         ({
             highlightColor: 0x797979,
             midtoneColor: 0xFFFFFF,
@@ -75,54 +80,51 @@ function changeTheme(element)
 /**
  * Sends settings request
  */
-function sendSetupRequest()
+async function sendSetupRequest(submit)
 {
-    // Disable button with delay
-    submit.disabled = true;
-    submit.value = "LAUNCHING...";
-    submit.style.opacity = "0.7";
-
-    setupXHR.open("POST", "/api/setup");
-    setupXHR.setRequestHeader("Content-Type", "application/json");
-
-    setupXHR.onreadystatechange = function()
-    {
-        if (this.readyState === 4)
-        {
-            if (this.status === 200)
-            {
-                setTimeout(function() {
-                    window.location = "/";
-                }, 250);
-            }
-            else
-            {
-                submit.disabled = false;
-                submit.value = "LAUNCH";
-                submit.style.opacity = "1";
-                
-                Swal.fire({
-                    icon: 'error',
-                    title: 'Validation Error',
-                    text: 'Fill the form correctly',
-                    toast: true,
-                    position: 'top-end',
-                    showConfirmButton: false,
-                    timer: 3000,
-                    timerProgressBar: true
-                });
-            }
-        }
-    }
-
     const data = {
-        serverName: serverName.value,
+        serverName: serverName.value.trim(),
         theme: html.getAttribute("theme"),
         port: Number(port.value),
         enableFog: enableFog.checked,
         backgroundColor: backgroundColor.value
-    }
+    };
+    if (!data.serverName || [...data.serverName].length > 32)
+        return Swal.fire({icon: "error", title: "Enter a server name of 1–32 characters"});
+    if (!Number.isInteger(data.port) || data.port < 1024 || data.port > 65535)
+        return Swal.fire({icon: "error", title: "Enter a port from 1024 to 65535"});
 
+    submit.disabled = true;
+    submit.value = "SAVING…";
+    setupXHR.open("POST", "/api/setup");
+    setupXHR.timeout = 10000;
+    setupXHR.responseType = "json";
+    setupXHR.setRequestHeader("Content-Type", "application/json");
+    setupXHR.onloadend = async () => {
+        if (setupXHR.status === 200 || setupXHR.status === 409) {
+            if (setupXHR.status === 200 && data.port !== Number(port.defaultValue)) {
+                const destination = new URL(window.location.href);
+                destination.port = data.port;
+                await Swal.fire({
+                    title: "Restart Ward to change ports",
+                    text: "The current address works until restart. After restart, open " + destination.origin +
+                        " for direct access. Update any proxy or container mapping as needed.",
+                    confirmButtonText: "Open dashboard"
+                });
+            }
+            window.location.assign("/");
+            return;
+        }
+        submit.disabled = false;
+        submit.value = "LAUNCH";
+        const status = setupXHR.status;
+        Swal.fire({
+            icon: "error",
+            title: !status ? "Connection failed" : status >= 500 ? "Server error" :
+                "Check your settings",
+            text: setupXHR.response?.message || "Could not save settings. Please try again."
+        });
+    };
     setupXHR.send(JSON.stringify(data));
 }
 

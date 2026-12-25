@@ -84,7 +84,7 @@ pub struct UptimeDto {
     pub seconds: String,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SetupDto {
     #[serde(rename = "serverName")]
     pub server_name: String,
@@ -96,7 +96,19 @@ pub struct SetupDto {
     pub background_color: String,
 }
 
+pub fn validate_port(port: u16) -> Result<u16, String> {
+    if port < 1024 {
+        return Err("port must be in range 1024-65535".into());
+    }
+    Ok(port)
+}
+
 impl SetupDto {
+    pub fn normalize_and_validate(&mut self) -> Result<(), String> {
+        self.server_name = self.server_name.trim().to_owned();
+        self.validate()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let server_name = self.server_name.trim();
         if server_name.is_empty() {
@@ -105,8 +117,9 @@ impl SetupDto {
         if server_name.chars().count() > 32 {
             return Err("serverName too long".to_string());
         }
-        if self.port < 1024 {
-            return Err("port must be in range 1024-65535".to_string());
+        validate_port(self.port)?;
+        if server_name.chars().any(char::is_control) {
+            return Err("serverName cannot contain control characters".into());
         }
         if self.background_color != "default" {
             let bytes = self.background_color.as_bytes();

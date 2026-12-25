@@ -31,23 +31,25 @@ ward-rs is the newer, faster, lighter Ward.
 
 ## Docker
 
-* `docker run --restart unless-stopped -it -d --name ward-rs -p 4000:4000 -e WARD_PORT=4000 -e WARD_THEME=dark --cap-add SYS_PTRACE -v /:/host:ro antonyleons/ward-rs:latest`
+* `docker run --restart unless-stopped -it -d --name ward-rs -p 127.0.0.1:4000:4000 -e WARD_PORT=4000 -e WARD_THEME=dark --cap-drop ALL --security-opt no-new-privileges antonyleons/ward-rs:latest`
 * Go to localhost:4000 in web browser
 
 Also see the example [docker-compose.yml](https://github.com/AntonyLeons/ward-rs/blob/main/docker-compose.yml) file in the root directory.
+
+The Docker examples publish only to the local machine. For remote viewing, use a trusted network or an authenticated HTTPS reverse proxy. The dashboard and metrics API are public to clients that can reach the service. Container metrics reflect the processes and filesystems visible inside the container. Compose mounts `/:/host:ro`, which lets Ward read accessible host files and includes additional mounted filesystems in storage totals. On OrbStack, Ward uses the Mac root share at `/host/mnt/mac` when available. It counts that share once and excludes its aliases and the VM disk. The OS label comes from the mounted host’s `PRETTY_NAME` when available. CPU, memory, swap and uptime still describe the Linux VM, and the process count reflects the container. Remove the volume for the same isolation as the Docker command above. Run the native binary for host-level visibility.
 
 ## Executable
 
 Download the latest release from [here](https://github.com/AntonyLeons/ward-rs/releases/latest)
 
 ```console
-./ward
+./ward-rs
 ```
 
 You can override the listening port via CLI:
 
 ```console
-./ward --port 4000
+./ward-rs --port 4000
 ```
 
 ### macOS note
@@ -80,14 +82,14 @@ xattr -d com.apple.quarantine ./ward-macos-arm64
 
     • Clone the project
     • Run `cargo build --release`
-    • The executable will be located in `target/release/ward`
+    • The executable will be located in `target/release/ward-rs`
 
 <br>
 
     Run executable
 
     1. Build from source as described above, or download a pre-compiled binary
-    2. Execute `./ward` on Windows or Linux (may require administrative rights)
+    2. Run `./target/release/ward-rs` or the downloaded executable
     3. Enter localhost:4000 and set up application
 
 <br>
@@ -96,12 +98,14 @@ xattr -d com.apple.quarantine ./ward-macos-arm64
 
     1. Clone the project
     2. docker build --tag ward-rs .
-    3. docker run --restart unless-stopped -it -d --name ward-rs -p 4000:4000 -e WARD_PORT=4000 -e WARD_THEME=dark --cap-add SYS_PTRACE -v /:/host:ro ward-rs
+    3. docker run --restart unless-stopped -it -d --name ward-rs -p 127.0.0.1:4000:4000 -e WARD_PORT=4000 -e WARD_THEME=dark --cap-drop ALL --security-opt no-new-privileges ward-rs
     4. Go to localhost:4000 in web browser
 
 ### Config
 
-If you want to change Ward's configuration, you can edit `setup.ini`. When using Docker, use the environment variables `WARD_NAME`,`WARD_THEME`, `WARD_PORT` to automatically regenerate this file at startup. Using any environment variable listed will enable the defaults below and immediately start Ward without the GUI setup.
+Ward reads `setup.ini` in its working directory at startup. If it is missing or empty and no settings are supplied, open the dashboard, choose your settings and select **Launch**. Anyone who can reach an unconfigured instance can complete setup. Keep it on a trusted network until you save your settings. Only the first successful save is accepted.
+
+The listening port comes from `--port`, then `WARD_PORT`, then the file, then 4000. Supplying **any** listed environment variable replaces the file settings with environment values and defaults for omitted fields, including port 4000. A CLI override applies to the running instance. Changing the port in the setup page takes effect on restart. Update proxy or container mappings if needed.
 
 | Setting         | Env var         | Description                                  | Default |
 |-----------------|-----------------|----------------------------------------------|---------|
@@ -111,7 +115,9 @@ If you want to change Ward's configuration, you can edit `setup.ini`. When using
 | enableFog       | WARD_FOG        | Either `true` or `false`.                    | true    |
 | backgroundColor | WARD_BACKGROUND | HexColor for background when fog is disabled | default |
 
-Environment variables take priority and will regenerate this file with your variables. If no environment variables are set, `setup.ini` is generated once you navigate to Ward's webpage and complete the initial setup. You can also make this file yourself before starting Ward, and place it in the same directory.
+Use ports 1024–65535 and server names of 1–32 characters. Surrounding whitespace is removed and quotes in names are literal. Ward warns about invalid values and uses the default for each affected field. It ignores an invalid CLI port. If the file cannot be read or parsed, Ward starts with defaults or environment settings and leaves the file untouched. Invalid environment values also prevent automatic file replacement. Restart after editing the file. Ward saves by replacing the file atomically, so the containing directory must be writable. In containers, mount a directory rather than a single settings file. Environment settings remain active if persistence fails and Ward logs a warning.
+
+CPU and memory refresh about every second. Process counts, disk capacity and disk usage refresh about every ten seconds. Storage totals cover visible mounted filesystems, excluding overlay, tmpfs, devtmpfs, shm and squashfs. Unix mounts with the same device ID count once. Other platforms use mount paths. Shared storage pools with separate filesystem IDs can still overlap. These totals describe mounted capacity, not physical drive inventory.
 
 For example:
 

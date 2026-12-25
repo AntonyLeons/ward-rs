@@ -716,7 +716,7 @@ body {
     top: var(--top-chart-rectangle-grid);
 }
 
-.chart-rectangle-grid > div {
+.chart-rectangle-grid > button {
     display: inline-block;
     position: absolute;
     height: var(--height-chart-rectangle-grid-div);
@@ -724,7 +724,7 @@ body {
     cursor: pointer;
 }
 
-.chart-rectangle-grid > div:active {
+.chart-rectangle-grid > button:active {
     transform: var(--transform-chart-rectangle-grid-div-active);
 }
 
@@ -839,4 +839,62 @@ body {
     width: var(--width-hardware-icon);
     height: var(--height-hardware-icon);
     margin: var(--margin-hardware-icon);
+}
+#connection-status {
+    position: fixed;
+    z-index: 100;
+    top: .5rem;
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: 95vw;
+    padding: .6rem 1rem;
+    color: #fff;
+    background: #822f19;
+    border-radius: .5rem;
+}
+
+body {
+    overflow: auto;
+}
+
+.setup {
+    margin-top: max(1rem, (100vh - var(--height-setup-div)) / 2);
+    min-width: 0;
+    padding: 0;
+}
+
+.chart-rectangle-grid button {
+    border: 0;
+    padding: 0;
+}
+
+input:focus-visible, button:focus-visible {
+    outline: 3px solid #5262db;
+    outline-offset: 2px;
+}
+
+@media (max-width: 48rem) {
+    .index {
+        min-width: 0;
+        margin-top: max(1rem, (100vh - var(--height-index-md)) / 2);
+    }
+    .sm-hidden { display: none; }
+    .col-sm-12.col-md-6.col-lg-6.col-xl-4 { min-width: 0; }
+}
+
+@media (max-width: 379px) {
+    html { font-size: 4.2vw; }
+}
+
+@media (max-height: 54rem) and (min-width: 48rem) {
+    .index { margin-top: 1rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: .01ms !important;
+        animation-delay: 0s !important;
+        transition: none !important;
+    }
 }

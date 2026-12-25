@@ -4,7 +4,7 @@
  */
 function backgroundInitialization()
 {
-if (html.getAttribute("enableFog") === "true")
+    if (html.getAttribute("enableFog") === "true" && !prefersReducedMotion())
     {
         background = VANTA.FOG({el: "#background", blurFactor: 0.40, zoom: 1.50});
         if (html.getAttribute("theme") === "light")
@@ -32,6 +32,7 @@ if (html.getAttribute("enableFog") === "true")
     {
         if (background){
             background.destroy();
+            background = null;
         }
         if (html.getAttribute("backgroundColor") === "default" )
         {

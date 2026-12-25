@@ -1,76 +1,121 @@
 use crate::models::*;
-use std::sync::Mutex;
-use std::time::Instant;
-use sysinfo::{Disks, System};
+use std::time::{Duration, Instant};
+use sysinfo::{Disks, ProcessRefreshKind, ProcessesToUpdate, System};
+use tokio::sync::watch;
 
-/// SystemMonitor wraps sysinfo to provide real-time hardware metrics.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub info: InfoDto,
+    pub usage: UsageDto,
+    pub uptime: UptimeDto,
+    pub sampled: Instant,
+}
+
 pub struct SystemMonitor {
-    sys: Mutex<System>,
-    disks: Mutex<Disks>,
-    last_update: Mutex<Instant>,
-    main_storage: String,
+    sys: System,
+    disks: Disks,
+    storage: Vec<(String, u64, u64)>,
+    hardware_model: String,
     operating_system: String,
 }
 
-impl Default for SystemMonitor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl SystemMonitor {
-    /// Initialize a new SystemMonitor instance
-    pub fn new() -> Self {
-        let mut sys = System::new_all();
-        sys.refresh_all();
-        sys.refresh_cpu_usage();
-        let disks = Disks::new_with_refreshed_list();
-
-        let mut main_storage = Self::get_hardware_storage_model();
-        if main_storage == "Undefined" {
-            let filtered = Self::get_filtered_disks(&disks);
-            if let Some((name, _, _)) = filtered.first()
-                && !name.is_empty()
-            {
-                main_storage = name.clone();
+    pub fn start() -> watch::Receiver<Snapshot> {
+        let mut monitor = Self::new();
+        let (tx, rx) = watch::channel(monitor.snapshot());
+        std::thread::spawn(move || {
+            let mut last_inventory = Instant::now();
+            while !tx.is_closed() {
+                std::thread::sleep(Duration::from_secs(1));
+                if last_inventory.elapsed() >= Duration::from_secs(10) {
+                    monitor.sys.refresh_cpu_all();
+                    Self::refresh_processes(&mut monitor.sys);
+                    monitor.disks.refresh(true);
+                    monitor.storage =
+                        Self::get_filtered_disks(&monitor.disks, &monitor.hardware_model);
+                    last_inventory = Instant::now();
+                } else {
+                    monitor.sys.refresh_cpu_usage();
+                }
+                monitor.sys.refresh_memory();
+                if tx.send(monitor.snapshot()).is_err() {
+                    break;
+                }
             }
-            if main_storage == "Undefined" {
-                main_storage = "Disk".to_string();
-            }
-        }
+        });
+        rx
+    }
 
-        let operating_system = Self::get_os_info();
+    fn refresh_processes(sys: &mut System) {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().without_tasks(),
+        );
+    }
 
-        Self {
-            sys: Mutex::new(sys),
-            disks: Mutex::new(disks),
-            last_update: Mutex::new(Instant::now()),
-            main_storage,
-            operating_system,
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            info: self.get_info(),
+            usage: self.get_usage(),
+            uptime: self.get_uptime(),
+            sampled: Instant::now(),
         }
     }
 
-    /// Refresh hardware metrics if they haven't been updated recently.
-    fn refresh_if_needed(&self) {
-        let mut last_update = self.last_update.lock().unwrap();
-        if last_update.elapsed().as_secs() >= 1 {
-            let mut sys = self.sys.lock().unwrap();
-            let mut disks = self.disks.lock().unwrap();
-            sys.refresh_all();
-            sys.refresh_cpu_usage();
-            disks.refresh(true);
-            *last_update = Instant::now();
+    fn new() -> Self {
+        let mut sys = System::new();
+        sys.refresh_cpu_all();
+        sys.refresh_memory();
+        Self::refresh_processes(&mut sys);
+        let disks = Disks::new_with_refreshed_list();
+        let hardware_model = Self::get_hardware_storage_model();
+        let storage = Self::get_filtered_disks(&disks, &hardware_model);
+        Self {
+            sys,
+            disks,
+            storage,
+            hardware_model,
+            operating_system: Self::get_os_info(),
         }
+    }
+
+    // Count mounted filesystems once, including bind mounts under different paths.
+    fn filesystem_id(disk: &sysinfo::Disk) -> String {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = std::fs::metadata(disk.mount_point()) {
+                return format!("dev:{}", meta.dev());
+            }
+        }
+        format!("mount:{}", disk.mount_point().display())
+    }
+
+    fn is_mac_root(path: &std::path::Path, fs: &std::ffi::OsStr, source: &std::ffi::OsStr) -> bool {
+        path == std::path::Path::new("/host/mnt/mac") && fs == "virtiofs" && source == "mac"
     }
 
     /// Get list of active, unique, non-virtual disks.
-    fn get_filtered_disks(disks: &Disks) -> Vec<(String, u64, u64)> {
+    fn get_filtered_disks(disks: &Disks, hardware_model: &str) -> Vec<(String, u64, u64)> {
+        // OrbStack exports the Mac root and aliases of its directories alongside
+        // the VM backing store. Only the root share represents the Mac capacity.
+        if let Some(root) = disks.list().iter().find(|disk| {
+            Self::is_mac_root(disk.mount_point(), disk.file_system(), disk.name())
+                && disk.total_space() > 0
+        }) {
+            return vec![(
+                "Mac storage".into(),
+                root.total_space(),
+                root.available_space(),
+            )];
+        }
+
         let mut unique_disks = std::collections::HashSet::new();
         let mut result = Vec::new();
 
         for disk in disks.list() {
             let fs = disk.file_system().to_string_lossy().to_lowercase();
-            let name = disk.name().to_string_lossy().to_string();
 
             // Ignore virtual file systems to prevent double counting in Docker
             if fs == "overlay"
@@ -83,7 +128,12 @@ impl SystemMonitor {
             }
 
             let total = disk.total_space();
-            if total > 0 && unique_disks.insert((name.clone(), total)) {
+            if total > 0 && unique_disks.insert(Self::filesystem_id(disk)) {
+                let name = if result.is_empty() && hardware_model != "Undefined" {
+                    hardware_model.to_owned()
+                } else {
+                    disk.name().to_string_lossy().into_owned()
+                };
                 result.push((name, total, disk.available_space()));
             }
         }
@@ -173,27 +223,30 @@ impl SystemMonitor {
         "Undefined".to_string()
     }
 
-    /// Try to determine the host OS, especially useful when running in Docker
+    fn os_release_label(content: &str) -> Option<String> {
+        let field = |key: &str| {
+            content
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .find(|(name, _)| name.trim() == key)
+                .map(|(_, value)| value.trim().trim_matches(['"', '\'']).trim())
+                .filter(|value| !value.is_empty())
+        };
+        if let Some(label) = field("PRETTY_NAME") {
+            return Some(label.to_owned());
+        }
+        let name = field("NAME")?;
+        Some(match field("VERSION_ID") {
+            Some(version) => format!("{name} {version}"),
+            None => name.to_owned(),
+        })
+    }
+
     fn get_os_info() -> String {
-        if let Ok(content) = std::fs::read_to_string("/host/etc/os-release") {
-            let mut name = String::new();
-            let mut version = String::new();
-            for line in content.lines() {
-                if line.starts_with("NAME=") {
-                    name = line
-                        .trim_start_matches("NAME=")
-                        .trim_matches('"')
-                        .to_string();
-                } else if line.starts_with("VERSION_ID=") {
-                    version = line
-                        .trim_start_matches("VERSION_ID=")
-                        .trim_matches('"')
-                        .to_string();
-                }
-            }
-            if !name.is_empty() {
-                return format!("{name} {version}").trim().to_string();
-            }
+        if let Ok(content) = std::fs::read_to_string("/host/etc/os-release")
+            && let Some(label) = Self::os_release_label(&content)
+        {
+            return label;
         }
 
         let mut os_name = System::name().unwrap_or_else(|| "Unknown".to_string());
@@ -207,9 +260,7 @@ impl SystemMonitor {
 
     /// Get static hardware information.
     pub fn get_info(&self) -> InfoDto {
-        self.refresh_if_needed();
-        let sys = self.sys.lock().unwrap();
-        let disks = self.disks.lock().unwrap();
+        let sys = &self.sys;
 
         let (cpu_name, cpu_freq) = if let Some(cpu) = sys.cpus().first() {
             let cpu_brand = cpu
@@ -267,8 +318,10 @@ impl SystemMonitor {
             proc_count: proc_count_str,
         };
 
-        let filtered = Self::get_filtered_disks(&disks);
-        let total_storage_bytes: u64 = filtered.iter().map(|(_, total, _)| total).sum();
+        let filtered = &self.storage;
+        let total_storage_bytes = filtered
+            .iter()
+            .fold(0u64, |sum, (_, total, _)| sum.saturating_add(*total));
         let disk_count = filtered.len();
 
         let storage_total_formatted = format!(
@@ -288,7 +341,11 @@ impl SystemMonitor {
         let swap_amount = format!("{} Swap", Self::get_converted_capacity(swap_bytes));
 
         let storage = StorageDto {
-            main_storage: self.main_storage.clone(),
+            main_storage: filtered
+                .first()
+                .map(|(name, _, _)| name.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Disk".into()),
             total: storage_total_formatted,
             disk_count: disk_count_str,
             swap_amount,
@@ -303,9 +360,7 @@ impl SystemMonitor {
 
     /// Get current dynamic hardware usage (CPU, RAM, Storage).
     pub fn get_usage(&self) -> UsageDto {
-        self.refresh_if_needed();
-        let sys = self.sys.lock().unwrap();
-        let disks = self.disks.lock().unwrap();
+        let sys = &self.sys;
 
         let cpu_usage: f32 = sys.global_cpu_usage();
 
@@ -317,25 +372,22 @@ impl SystemMonitor {
             0
         };
 
-        let filtered = Self::get_filtered_disks(&disks);
-        let mut total_storage = 0;
-        let mut used_storage = 0;
-        for (_, total, available) in filtered {
-            total_storage += total;
-            used_storage += total - available;
-        }
-
-        let storage_usage = if total_storage > 0 {
-            ((used_storage as f64 / total_storage as f64) * 100.0).round() as i32
-        } else {
-            0
-        };
+        let storage_usage = Self::storage_usage(&self.storage);
 
         UsageDto {
             processor: cpu_usage.round() as i32,
             ram: ram_usage,
             storage: storage_usage,
         }
+    }
+
+    fn storage_usage(storage: &[(String, u64, u64)]) -> i32 {
+        let total: u128 = storage.iter().map(|(_, t, _)| u128::from(*t)).sum();
+        let used: u128 = storage
+            .iter()
+            .map(|(_, t, a)| u128::from(t.saturating_sub(*a)))
+            .sum();
+        (used * 100 + total / 2).checked_div(total).unwrap_or(0) as i32
     }
 
     /// Get system uptime.
@@ -359,6 +411,55 @@ impl SystemMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_os_labels() {
+        for (text, expected) in [
+            ("PRETTY_NAME=\"OrbStack\"", Some("OrbStack")),
+            (
+                "NAME=Linux\nPRETTY_NAME='Linux Mint 22'",
+                Some("Linux Mint 22"),
+            ),
+            (
+                "PRETTY_NAME=\"\"\nNAME=Linux\nVERSION_ID=13",
+                Some("Linux 13"),
+            ),
+            ("NAME=Linux", Some("Linux")),
+            ("VERSION_ID=13", None),
+        ] {
+            assert_eq!(SystemMonitor::os_release_label(text).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn mac_root_excludes_aliases_and_vm_disks() {
+        let mounts = [
+            ("/host/Users", "virtiofs", "mac"),
+            ("/host/mnt/mac/System", "virtiofs", "mac"),
+            ("/host/mnt/mac", "virtiofs", "mac"),
+            ("/host/mnt/mac", "ext4", "/dev/sda1"),
+            ("/host/opt/orbstack-guest/data", "btrfs", "/dev/vdb1"),
+        ];
+        let selected: Vec<_> = mounts
+            .into_iter()
+            .filter(|&(path, fs, source)| {
+                SystemMonitor::is_mac_root(path.as_ref(), fs.as_ref(), source.as_ref())
+            })
+            .collect();
+        assert_eq!(selected, [("/host/mnt/mac", "virtiofs", "mac")]);
+    }
+
+    #[test]
+    fn storage_bounds() {
+        assert_eq!(SystemMonitor::storage_usage(&[]), 0);
+        assert_eq!(SystemMonitor::storage_usage(&[("a".into(), 0, 0)]), 0);
+        assert_eq!(SystemMonitor::storage_usage(&[("a".into(), 8, 7)]), 13);
+        assert_eq!(SystemMonitor::storage_usage(&[("a".into(), 10, 11)]), 0);
+        assert_eq!(
+            SystemMonitor::storage_usage(&[("a".into(), 100, 50), ("b".into(), 300, 50)]),
+            75
+        );
+    }
 
     #[test]
     fn test_system_monitor() {

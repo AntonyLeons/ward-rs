@@ -1,63 +1,18 @@
-# Ward: Java to Rust Migration Guide
+# Migrating Ward to Rust
 
-Welcome to the new Rust-based Ward server! This rewrite maintains 100% feature parity with the original Java Spring Boot implementation, while dramatically lowering the memory footprint and improving concurrency and execution speed.
+Replace the Java service with the Rust executable for your platform. The local Cargo build produces `target/release/ward-rs` or `ward-rs.exe`. Published binaries include the platform in their names.
 
-## What has Changed?
+## Existing installations
 
-- **Language & Runtime:** The backend has been completely rewritten from Java 25 (Spring Boot) to Rust (Axum).
-- **Memory Footprint:** The memory usage has dropped from ~130MB-190MB down to <10MB.
-- **System Metrics Collection:** We moved from `oshi` to `sysinfo` for native hardware data collection.
-- **Templates:** Thymeleaf HTML templates have been ported to Askama (a Jinja-like template engine compiled at build time).
+1. Back up `setup.ini` and start Ward from the directory containing it. Check the [configuration table](README.md#config) for accepted values. Remove enclosing quotes from manually quoted settings. Quotes in server names are now literal.
+2. Choose a port between 1024 and 65535. A CLI flag such as `./ward-rs --port 8080` takes priority. Without environment settings, Ward uses the saved port or 4000.
+3. Supplying any of `WARD_NAME`, `WARD_THEME`, `WARD_PORT`, `WARD_FOG` or `WARD_BACKGROUND` regenerates the configuration with defaults for unspecified settings. Invalid settings produce warnings and fall back to defaults per field. Ward skips automatic file replacement if an environment value is invalid or the file cannot be read or parsed.
+4. With an empty or missing file and no environment settings, complete first-run setup directly in your browser. Restart after changing the listening port or editing the file.
 
-## How to Migrate
+## Docker
 
-If you are an existing user using Docker or running the binary directly, the transition is seamless with a few minor improvements to how ports are configured.
+See [docker-compose.yml](docker-compose.yml) for local publishing without extra capabilities. Compose mounts the host root read-only at `/host`. Remove this volume if Ward should have no access to host files. On OrbStack, Ward reports the Mac root share as a single disk when available. The OS label identifies OrbStack, and the process count reflects the container. Use the native binary for host metrics. For file persistence, mount a writable directory at `/app` and ensure the container user can replace files there. Environment settings override that file at startup.
 
-### Port Configuration (New)
+## Dashboard access
 
-The port configuration has been decoupled from the `setup.ini` and environment variables to allow for cleaner runtime management via command-line arguments. 
-
-You can now specify the port directly when launching the binary. If you omit the flag, it defaults to `4000`.
-
-```bash
-# Start Ward on the default port (4000)
-./ward
-
-# Start Ward on a custom port (e.g. 8080)
-./ward --port 8080
-./ward -p 8080
-```
-*Note: The port must be a valid number between 1024 and 65535. The server will reject invalid values with a helpful error message.*
-
-### 1. Docker Users
-
-Update your image tags to point to the new Rust image (once published). 
-The environment variables remain completely identical to the Java version:
-
-- `WARD_PORT`
-- `WARD_THEME`
-- `WARD_NAME`
-- `WARD_FOG`
-- `WARD_BACKGROUND`
-
-Your existing `docker-compose.yml` or `docker run` scripts will work out of the box.
-
-### 2. Bare-metal Users
-
-Instead of running `java -jar ward.jar`, simply execute the compiled binary:
-
-```bash
-# On Linux/macOS
-./ward
-
-# On Windows
-ward.exe
-```
-
-### 3. Configuration File (`setup.ini`)
-
-Your existing `setup.ini` file is fully compatible with the new Rust implementation. Simply place it in the same directory as the executable or map it into your Docker container.
-
-## Performance Benchmarks
-
-In early tests, the Rust implementation uses roughly **1-3%** of the memory required by the Java application under equivalent load. Startup time is near-instant (under 5ms vs 1-2s for Java).
+Anyone who can reach an unconfigured instance can complete the first save. Keep dashboard and API access on a trusted network or behind an authenticated HTTPS proxy.
