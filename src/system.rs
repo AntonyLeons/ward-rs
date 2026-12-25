@@ -20,8 +20,8 @@ pub struct SystemMonitor {
 }
 
 impl SystemMonitor {
-    pub fn start() -> watch::Receiver<Snapshot> {
-        let mut monitor = Self::new();
+    pub fn start() -> Result<watch::Receiver<Snapshot>, String> {
+        let mut monitor = Self::new()?;
         let (tx, rx) = watch::channel(monitor.snapshot());
         std::thread::spawn(move || {
             let mut last_inventory = Instant::now();
@@ -43,7 +43,7 @@ impl SystemMonitor {
                 }
             }
         });
-        rx
+        Ok(rx)
     }
 
     fn refresh_processes(sys: &mut System) {
@@ -63,21 +63,23 @@ impl SystemMonitor {
         }
     }
 
-    fn new() -> Self {
-        let mut sys = System::new();
+    fn new() -> Result<Self, String> {
+        let mut sys =
+            System::new().map_err(|e| format!("Cannot initialize system monitor: {e}"))?;
         sys.refresh_cpu_all();
         sys.refresh_memory();
         Self::refresh_processes(&mut sys);
-        let disks = Disks::new_with_refreshed_list();
+        let disks = Disks::new_with_refreshed_list()
+            .map_err(|e| format!("Cannot initialize disk monitor: {e}"))?;
         let hardware_model = Self::get_hardware_storage_model();
         let storage = Self::get_filtered_disks(&disks, &hardware_model);
-        Self {
+        Ok(Self {
             sys,
             disks,
             storage,
             hardware_model,
             operating_system: Self::get_os_info(),
-        }
+        })
     }
 
     // Count mounted filesystems once, including bind mounts under different paths.
@@ -100,7 +102,7 @@ impl SystemMonitor {
     fn get_filtered_disks(disks: &Disks, hardware_model: &str) -> Vec<(String, u64, u64)> {
         // OrbStack exports the Mac root and aliases of its directories alongside
         // the VM backing store. Only the root share represents the Mac capacity.
-        if let Some(root) = disks.list().iter().find(|disk| {
+        if let Some(root) = disks.iter().find(|disk| {
             Self::is_mac_root(disk.mount_point(), disk.file_system(), disk.name())
                 && disk.total_space() > 0
         }) {
@@ -114,7 +116,7 @@ impl SystemMonitor {
         let mut unique_disks = std::collections::HashSet::new();
         let mut result = Vec::new();
 
-        for disk in disks.list() {
+        for disk in disks {
             let fs = disk.file_system().to_string_lossy().to_lowercase();
 
             // Ignore virtual file systems to prevent double counting in Docker
@@ -249,7 +251,7 @@ impl SystemMonitor {
             return label;
         }
 
-        let mut os_name = System::name().unwrap_or_else(|| "Unknown".to_string());
+        let mut os_name = System::name().unwrap_or_else(|_| "Unknown".to_string());
         if os_name == "Darwin" || os_name == "Mac OS" || os_name == "Mac OS X" {
             os_name = "macOS".to_string();
         }
@@ -392,7 +394,7 @@ impl SystemMonitor {
 
     /// Get system uptime.
     pub fn get_uptime(&self) -> UptimeDto {
-        let uptime_secs = System::uptime();
+        let uptime_secs = System::uptime().unwrap_or(0);
 
         let days = uptime_secs / 86400;
         let hours = (uptime_secs % 86400) / 3600;
@@ -463,7 +465,7 @@ mod tests {
 
     #[test]
     fn test_system_monitor() {
-        let monitor = SystemMonitor::new();
+        let monitor = SystemMonitor::new().unwrap();
 
         let info = monitor.get_info();
         assert!(!info.processor.name.is_empty());
